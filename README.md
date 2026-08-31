@@ -50,5 +50,22 @@ pagina vira aviso amarelo; a execucao so fica vermelha se o sitemap nao puder se
 lido ou se mais de um terco do site recusar conexao. Nesses casos o resumo diz
 exatamente qual foi o erro.
 
-Se a execucao ficar vermelha de novo por recusa de conexao, o assunto e com a
-E-consulters: o bloqueio esta no servidor, nao no script.
+## O desafio do Imunify360
+
+Em 30/08/2026 apareceu o segundo modo de bloqueio, diferente do primeiro. Em vez de
+derrubar a conexao, o servidor respondeu 200 com uma pagina de desafio: um spinner,
+titulo "One moment, please..." e um JavaScript que recarrega sozinho em 5 segundos.
+E o WebShield do Imunify360, o antivirus da hospedagem, quando o IP do runner cai no
+greylist dele. Como os IPs do GitHub sao rotativos e compartilhados com o mundo
+inteiro, isso vai continuar acontecendo de vez em quando, sem culpa nossa.
+
+O script agora reconhece essa pagina (pelo titulo e pelo cabecalho `server`), guarda
+os cookies entre as requisicoes e faz o que o proprio desafio manda o navegador
+fazer: espera e tenta de novo, dobrando a espera a cada vez, ate seis vezes. Uma
+pagina barrada nunca mais e contada como aquecida - ela aparece como `BLOQ` no
+relatorio, porque diz-la quente seria pior do que nao dizer nada.
+
+Se ainda assim nao passar, a execucao fica vermelha e imprime o IP do runner, os
+cabecalhos e o comeco da resposta - tudo que a E-consulters precisa para achar o
+bloqueio no Imunify360 deles. O assunto e com eles: o bloqueio esta no servidor,
+nao no script.
