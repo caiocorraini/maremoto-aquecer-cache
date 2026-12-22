@@ -1,5 +1,7 @@
 name: Aquecer cache do maremo.to
 
+# v4 (22/12/2026). A versao anterior esta em versoes/.
+
 on:
   schedule:
     # Duas vezes por dia: 06:17 e 18:17 no horario de Brasilia (09:17 e 21:17 UTC).
@@ -7,6 +9,9 @@ on:
     # o resto e rede de seguranca para quando uma atualizacao de plugin purgar tudo.
     - cron: '17 9,21 * * *'
   workflow_dispatch:   # botao "Run workflow" para disparar na mao apos editar o site
+
+permissions:
+  actions: read   # so para consultar o historico das proprias execucoes
 
 concurrency:
   group: aquecer-cache
@@ -18,6 +23,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Visitar todas as paginas do sitemap
+        id: visita
         run: |
           # O -e vem do shell do GitHub e faria a execucao morrer no primeiro
           # tropeco de rede, sem dizer o motivo. Aqui os erros sao tratados na mao.
@@ -30,22 +36,17 @@ jobs:
           # diferente para quem aceita webp. Sem isso, aqueceriamos a variante errada.
           ACCEPT="text/html,application/xhtml+xml,application/xml;q=0.9,image/avif,image/webp,*/*;q=0.8"
           # O firewall da hospedagem recusa conexoes quando chegam varias em rajada.
-          # Um segundo de intervalo faz a visita parecer gente, e nao varredura.
+          # Um segundo de intervalo mantem a visita leve para o servidor.
           PAUSA=1
           TENTATIVAS=5
           # --retry-connrefused e --retry-all-errors cobrem a recusa intermitente de
           # conexao: uma negada sozinha nao pode derrubar a execucao inteira.
           RETENTAR="--retry $TENTATIVAS --retry-delay 3 --retry-connrefused --retry-all-errors"
-          # O WebShield do Imunify360 devolve o passe livre num cookie. Guardar o
-          # cookie faz com que so a primeira pagina pague o pedagio do desafio.
-          BISCOITOS=cookies.txt
-          : > "$BISCOITOS"
 
-          buscar() {   # buscar <url> <corpo> <cabecalhos>
+          buscar() {   # buscar <url> <corpo> <cabecalhos>   (imprime o tempo de resposta)
             curl -sS -f -L --connect-timeout 15 --max-time 90 $RETENTAR \
-                 -b "$BISCOITOS" -c "$BISCOITOS" \
                  -A "$UA" -H "Accept: $ACCEPT" \
-                 -D "$3" -o "$2" "$1"
+                 -D "$3" -o "$2" -w '%{time_starttransfer}' "$1"
           }
 
           # A pagina de desafio chega com codigo 200 e cara de pagina legitima.
@@ -56,28 +57,9 @@ jobs:
             return 1
           }
 
-          # Ao barrar alguem, o WebShield manda o navegador recarregar em 5 segundos.
-          # E isso que este laco faz, dobrando a espera a cada tentativa.
-          insistir() {   # insistir <url> <corpo> <cabecalhos> <vezes>
-            local espera=5 i
-            for i in $(seq 1 "$4"); do
-              buscar "$1" "$2" "$3"
-              if ! eh_desafio "$2" "$3"; then
-                if [ "$i" -gt 1 ]; then echo "    passou pelo desafio na tentativa $i."; fi
-                return 0
-              fi
-              if [ "$i" -lt "$4" ]; then
-                echo "    desafio do WebShield na tentativa $i, esperando ${espera}s..."
-                sleep "$espera"
-              fi
-              espera=$((espera * 2))
-            done
-            return 1
-          }
-
           extrair_urls() { grep -o '<loc>[^<]*</loc>' "$1" | sed 's|</\?loc>||g'; }
 
-          relatar_bloqueio() {   # relatar_bloqueio <corpo> <cabecalhos>
+          mostrar_resposta() {   # mostrar_resposta <corpo> <cabecalhos>
             echo "IP deste runner: $(curl -sS --max-time 10 https://api.ipify.org || echo desconhecido)"
             echo "--- cabecalhos da resposta ---"
             cat "$2"
@@ -85,25 +67,42 @@ jobs:
             head -c 600 "$1"; echo
           }
 
+          # Barrado uma vez, este IP fica barrado: em 9 bloqueios, insistir seis vezes
+          # do mesmo runner nunca passou. Entao para aqui e deixa o passo "Conferir"
+          # decidir se isso e aviso ou erro.
+          parar_se_desafio() {   # parar_se_desafio <corpo> <cabecalhos> <url>
+            eh_desafio "$1" "$2" || return 0
+            echo "O firewall da hospedagem (Imunify360) barrou este runner em $3"
+            mostrar_resposta "$1" "$2"
+            echo "resultado=barrado" >> "$GITHUB_OUTPUT"
+            exit 0
+          }
+
           echo "Lendo o sitemap..."
-          if ! insistir "$BASE/sitemap_index.xml" index.xml cab.txt 6; then
-            echo "::error::O IP deste runner esta no greylist do Imunify360. O servidor devolveu a pagina de desafio em 6 tentativas, ao longo de mais de dois minutos."
-            relatar_bloqueio index.xml cab.txt
+          if ! buscar "$BASE/sitemap_index.xml" index.xml cab.txt > /dev/null; then
+            echo "::error::O sitemap nao respondeu nem apos $TENTATIVAS tentativas."
             exit 1
           fi
+          parar_se_desafio index.xml cab.txt "$BASE/sitemap_index.xml"
 
           extrair_urls index.xml > subsitemaps.txt
           if [ ! -s subsitemaps.txt ]; then
             echo "::error::O sitemap veio sem nenhuma URL dentro."
-            relatar_bloqueio index.xml cab.txt
+            mostrar_resposta index.xml cab.txt
             exit 1
           fi
 
           : > urls.txt
           sitemaps_perdidos=0
           while read -r s; do
-            if insistir "$s" sub.xml cab.txt 6 && grep -q '<loc>' sub.xml; then
-              extrair_urls sub.xml >> urls.txt
+            if buscar "$s" sub.xml cab.txt > /dev/null; then
+              parar_se_desafio sub.xml cab.txt "$s"
+              extrair_urls sub.xml > sub_urls.txt
+            else
+              : > sub_urls.txt
+            fi
+            if [ -s sub_urls.txt ]; then
+              cat sub_urls.txt >> urls.txt
             else
               sitemaps_perdidos=$((sitemaps_perdidos+1))
               echo "::error::Nao consegui ler o sub-sitemap $s. A lista de paginas ficou incompleta."
@@ -119,15 +118,11 @@ jobs:
           echo "$(wc -l < urls.txt) URLs encontradas."
           echo
 
-          frias=0; erros=0; bloqueadas=0; total=0
+          frias=0; erros=0; total=0
           : > relatorio.txt
           while read -r u; do
             total=$((total+1))
-            medida=$(curl -sS -f -L --connect-timeout 15 --max-time 90 $RETENTAR \
-                     -b "$BISCOITOS" -c "$BISCOITOS" \
-                     -A "$UA" -H "Accept: $ACCEPT" \
-                     -D cab.txt -o pagina.html \
-                     -w '%{time_starttransfer}' "$u")
+            medida=$(buscar "$u" pagina.html cab.txt)
             rc=$?
 
             if [ "$rc" != 0 ]; then
@@ -139,16 +134,7 @@ jobs:
 
             # Pagina de desafio nao aquece nada. Contar como "ok" seria mentira: o
             # relatorio diria que o site esta quente e o visitante encontraria frio.
-            if eh_desafio pagina.html cab.txt; then
-              if insistir "$u" pagina.html cab.txt 3; then
-                medida=""
-              else
-                bloqueadas=$((bloqueadas+1))
-                printf 'BLOQ       -    %s (desafio do WebShield)\n' "$u" >> relatorio.txt
-                sleep "$PAUSA"
-                continue
-              fi
-            fi
+            parar_se_desafio pagina.html cab.txt "$u"
 
             estado=$(grep -i '^x-litespeed-cache:' cab.txt | tr -d '\r' | awk '{print $2}' | tail -1)
             case "$estado" in
@@ -165,18 +151,16 @@ jobs:
           done < urls.txt
 
           echo "=== As mais lentas desta passada ==="
-          grep -vE '^(ERRO|BLOQ)' relatorio.txt | sort -k2 -rn | head -10
+          grep -v '^ERRO' relatorio.txt | sort -k2 -rn | head -10
           echo
-          echo "Total: $total  |  Frias: $frias  |  Sem resposta: $erros  |  Barradas: $bloqueadas"
+          echo "Total: $total  |  Frias: $frias  |  Sem resposta: $erros"
 
-          problemas=$((erros + bloqueadas))
           {
             echo "### Aquecimento do cache"
             echo ""
             echo "- Paginas verificadas: **$total**"
             echo "- Estavam frias e foram aquecidas agora: **$frias**"
             if [ "$erros" -gt 0 ]; then echo "- Nao responderam nem apos $TENTATIVAS tentativas: **$erros**"; fi
-            if [ "$bloqueadas" -gt 0 ]; then echo "- Barradas pelo desafio do Imunify360: **$bloqueadas**"; fi
             echo ""
             if [ "$frias" -gt 0 ]; then
               echo "Paginas que um visitante teria pego frias:"
@@ -187,12 +171,12 @@ jobs:
             else
               echo "Site estava inteiro quente. Nenhum visitante pagaria pedagio."
             fi
-            if [ "$problemas" -gt 0 ]; then
+            if [ "$erros" -gt 0 ]; then
               echo ""
               echo "Paginas que nao deu para aquecer:"
               echo ""
               echo '```'
-              grep -E '^(ERRO|BLOQ)' relatorio.txt
+              grep '^ERRO' relatorio.txt
               echo '```'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
@@ -202,10 +186,58 @@ jobs:
           if [ "$sitemaps_perdidos" -gt 0 ]; then
             exit 1
           fi
-          if [ "$problemas" -gt 0 ]; then
-            if [ $((problemas * 3)) -gt "$total" ]; then
-              echo "::error::$problemas de $total paginas nao puderam ser aquecidas."
+          if [ "$erros" -gt 0 ]; then
+            if [ $((erros * 3)) -gt "$total" ]; then
+              echo "::error::$erros de $total paginas nao puderam ser aquecidas."
               exit 1
             fi
-            echo "::warning::$problemas de $total paginas nao puderam ser aquecidas nesta passada."
+            echo "::warning::$erros de $total paginas nao puderam ser aquecidas nesta passada."
           fi
+          echo "resultado=aquecido" >> "$GITHUB_OUTPUT"
+
+      # Este passo e a marca que o proximo consulta no historico: ele so roda quando o
+      # site foi aquecido de verdade. Se mudar o nome aqui, mude tambem em "Conferir".
+      - name: Registrar aquecimento
+        if: steps.visita.outputs.resultado == 'aquecido'
+        run: echo "Site aquecido."
+
+      - name: Conferir ha quanto tempo o site foi aquecido
+        if: steps.visita.outputs.resultado == 'barrado'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set +e
+          set -uo pipefail
+          LIMITE_HORAS=48
+
+          concluir() {   # concluir <error|warning> <mensagem>
+            echo "::$1::$2"
+            printf '### Aquecimento do cache\n\n%s\n' "$2" >> "$GITHUB_STEP_SUMMARY"
+            if [ "$1" = error ]; then exit 1; fi
+            exit 0
+          }
+
+          # Quem aperta o botao acabou de editar o site e precisa dele quente agora.
+          # Verde aqui seria mentira.
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
+            concluir error "O firewall da hospedagem barrou esta execucao manual e o site NAO foi aquecido. O proximo agendamento tenta de novo."
+          fi
+
+          if ! gh api "repos/$GITHUB_REPOSITORY/actions/workflows/aquecer-cache.yml/runs?status=success&per_page=20" \
+               --jq ".workflow_runs[] | select(.id != $GITHUB_RUN_ID) | select((.run_started_at | fromdateiso8601) > (now - $LIMITE_HORAS * 3600)) | [.id, .run_started_at] | @tsv" \
+               > recentes.tsv; then
+            concluir error "O firewall da hospedagem barrou esta execucao e nao consegui consultar o historico para saber quando o site foi aquecido pela ultima vez."
+          fi
+
+          # Execucao barrada tambem termina com sucesso, entao so vale como aquecimento a
+          # que rodou o passo "Registrar aquecimento". As anteriores a v4 nao tem esse
+          # passo, mas nelas sucesso ja queria dizer site aquecido.
+          while read -r id quando; do
+            marca=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id/jobs" \
+                      --jq '[.jobs[].steps[] | select(.name == "Registrar aquecimento") | .conclusion] | first // "success"')
+            if [ "$marca" = success ]; then
+              concluir warning "O firewall da hospedagem barrou esta execucao. O site foi aquecido pela ultima vez em $(TZ='<-03>3' date -d "$quando" '+%d/%m as %H:%M') e o proximo agendamento tenta de novo. Nao precisa fazer nada."
+            fi
+          done < recentes.tsv
+
+          concluir error "O firewall da hospedagem barrou esta execucao e o site esta ha mais de $LIMITE_HORAS horas sem ser aquecido. O bloqueio e do Imunify360 da E-consulters: o IP e os cabecalhos para o chamado estao no passo anterior."

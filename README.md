@@ -59,13 +59,26 @@ E o WebShield do Imunify360, o antivirus da hospedagem, quando o IP do runner ca
 greylist dele. Como os IPs do GitHub sao rotativos e compartilhados com o mundo
 inteiro, isso vai continuar acontecendo de vez em quando, sem culpa nossa.
 
-O script agora reconhece essa pagina (pelo titulo e pelo cabecalho `server`), guarda
-os cookies entre as requisicoes e faz o que o proprio desafio manda o navegador
-fazer: espera e tenta de novo, dobrando a espera a cada vez, ate seis vezes. Uma
-pagina barrada nunca mais e contada como aquecida - ela aparece como `BLOQ` no
-relatorio, porque diz-la quente seria pior do que nao dizer nada.
+Até a v3, o script insistia seis vezes do mesmo runner. Não adiantava: em 9 bloqueios
+entre setembro e dezembro de 2026, nenhum cedeu. Barrado uma vez, aquele IP fica
+barrado. Por isso, a partir da v4 (22/12/2026), ele para no primeiro desafio e o
+resultado depende de quando o site foi aquecido pela última vez:
 
-Se ainda assim nao passar, a execucao fica vermelha e imprime o IP do runner, os
-cabecalhos e o comeco da resposta - tudo que a E-consulters precisa para achar o
-bloqueio no Imunify360 deles. O assunto e com eles: o bloqueio esta no servidor,
-nao no script.
+| Situação | Como a execução termina |
+|---|---|
+| Barrada, mas o site foi aquecido nas últimas 48 horas | Verde, com um aviso amarelo dentro. Não precisa fazer nada |
+| Barrada e o site está há mais de 48 horas sem aquecer | Vermelha |
+| Barrada numa execução manual | Vermelha, porque quem apertou o botão precisa do site quente agora |
+
+Para saber quando foi o último aquecimento, ele consulta o histórico do próprio
+workflow e procura o passo "Registrar aquecimento", que só roda quando o site foi
+aquecido de verdade.
+
+Se ficar vermelho por 48 horas sem aquecer, o log traz o IP do runner, os cabeçalhos
+e o começo da resposta - tudo que a E-consulters precisa para achar o bloqueio no
+Imunify360 deles. O assunto é com eles: o bloqueio está no servidor, não no script.
+
+## Versões anteriores
+
+Ficam na pasta `versoes/`, fora de `.github/workflows/` para o GitHub não executar as
+duas ao mesmo tempo.
